@@ -3103,11 +3103,16 @@ class AttackCore:
         )
 
     @staticmethod
+    def _interface_profile(raw: str) -> str:
+        """Profile name from `netsh wlan show interfaces` output ("" if none)."""
+        match = re.search(r"^\s*(?:Perfil|Profile)\s*:\s*(.+)$", raw, re.IGNORECASE | re.MULTILINE)
+        return match.group(1).strip() if match else ""
+
+    @staticmethod
     def _current_profile() -> str:
         """Profile (not SSID) the adapter is connected with, to reconnect afterwards."""
         raw = run_console(["netsh", "wlan", "show", "interfaces"], timeout=12).stdout
-        match = re.search(r"^\s*(?:Perfil|Profile)\s*:\s*(.+)$", raw, re.IGNORECASE | re.MULTILINE)
-        name = match.group(1).strip() if match else ""
+        name = AttackCore._interface_profile(raw)
         return "" if any(char in name for char in AttackCore.NETSH_WILDCARDS) else name
 
     @staticmethod
@@ -3131,7 +3136,13 @@ class AttackCore:
                 check = run_console(["netsh", "wlan", "show", "interfaces"], timeout=12)
                 connected = bool(re.search(r"Estado\s*:\s*(conectado|connected)", check.stdout, re.IGNORECASE))
                 current = re.search(r"^[ \t]+SSID\s*:\s*(?!BSSID)(.*)$", check.stdout, re.IGNORECASE | re.MULTILINE)
-                return connected and bool(current and current.group(1).strip() == ssid)
+                # Require the link to be up THROUGH the candidate profile: if the
+                # analyst already has a saved profile for this SSID (e.g. the real
+                # key) it may auto-connect during CONNECT_SLEEP, so matching the SSID
+                # alone would mark any password "valid". The profile name must match.
+                active_profile = AttackCore._interface_profile(check.stdout)
+                return (connected and active_profile == name
+                        and bool(current and current.group(1).strip() == ssid))
             finally:
                 run_console(["netsh", "wlan", "delete", "profile", f"name={name}"], timeout=12)
                 if previous_profile:

@@ -62,6 +62,35 @@ class NetshProfileTests(unittest.TestCase):
         with patch.object(wa, "run_console", return_value=_completed("    Profile : Lab*\n")):
             self.assertEqual(wa.AttackCore._current_profile(), "")
 
+    def test_autoconnect_of_saved_profile_is_not_a_valid_password(self):
+        # The analyst already has a saved profile ("MiRedGuardada") with the real
+        # key for the target SSID. The candidate password is wrong, but during
+        # CONNECT_SLEEP Windows auto-connects with that saved profile: the link is
+        # up and the SSID matches. The result must still be False, because the
+        # active profile is not the candidate.
+        ssid = "CorpWiFi"
+        candidate = wa.AttackCore.profile_name(ssid)
+
+        def fake_run(args, timeout=None):
+            if args[:4] == ["netsh", "wlan", "show", "interfaces"]:
+                return _completed(f"    Perfil : MiRedGuardada\n    Estado : conectado\n    SSID : {ssid}\n")
+            return _completed()
+
+        with patch.object(wa, "run_console", side_effect=fake_run), patch.object(wa, "CONNECT_SLEEP", 0):
+            self.assertFalse(wa.AttackCore.test_credential(ssid, "wrong-password", "WPA2-Personal"))
+
+    def test_candidate_profile_connected_is_a_valid_password(self):
+        ssid = "CorpWiFi"
+        candidate = wa.AttackCore.profile_name(ssid)
+
+        def fake_run(args, timeout=None):
+            if args[:4] == ["netsh", "wlan", "show", "interfaces"]:
+                return _completed(f"    Perfil : {candidate}\n    Estado : conectado\n    SSID : {ssid}\n")
+            return _completed()
+
+        with patch.object(wa, "run_console", side_effect=fake_run), patch.object(wa, "CONNECT_SLEEP", 0):
+            self.assertTrue(wa.AttackCore.test_credential(ssid, "right-password", "WPA2-Personal"))
+
 
 class WardriveMapTests(unittest.TestCase):
     def _page(self, ssid: str) -> str:
