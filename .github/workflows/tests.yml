@@ -1,0 +1,30 @@
+name: tests
+
+on:
+  push:
+    branches: [main, "security/**"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  unittest:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      # WirelessAuditPro importa customtkinter sin protección; serial,
+      # tkintermapview y speedtest van en try/except y no se necesitan para
+      # importar el modulo ni para los tests. tkinter viene con el Python de
+      # windows-latest. Las pruebas reales de PowerShell usan el pwsh del runner.
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install "customtkinter>=6.0.0"
+
+      - name: Run security regression tests
+        run: python -B -m unittest discover -s tests -v

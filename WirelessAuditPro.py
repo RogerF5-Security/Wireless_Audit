@@ -3,7 +3,7 @@ from __future__ import annotations
 # ============================================================
 #   Wireless Audit Pro — Integrated Wireless Assessment Suite
 #   Target OS : Windows 10/11 + Kali WSL2 | Intel/Alfa AWUS1900
-#   Version   : 3.3.1
+#   Version   : 3.3.2
 # ============================================================
 
 import customtkinter as ctk
@@ -82,7 +82,13 @@ MAP_CACHE_DB        = DATA_DIR / "map_tiles.sqlite"
 TOOL_TIMEOUT        = 8
 NETSH_SLEEP         = 1.5
 CONNECT_SLEEP       = 4.0
-VERSION             = "3.3.1"
+VERSION             = "3.3.2"
+# Pinned Leaflet with Subresource Integrity: the wardrive map holds the
+# analyst's GPS track, so a tampered CDN file must not be able to run.
+LEAFLET_JS          = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+LEAFLET_JS_SRI      = "sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+LEAFLET_CSS         = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+LEAFLET_CSS_SRI     = "sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
 WLAN_SCAN_LOCK      = threading.Lock()
 
 APP_BG              = "#050b08"
@@ -312,6 +318,19 @@ def file_sha256(path: Path) -> str:
 
 def safe_html(value: Any) -> str:
     return html.escape(str(value))
+
+
+# PowerShell also closes single-quoted strings on typographic quotes, so
+# stripping only the ASCII apostrophe is not enough.
+PS_SINGLE_QUOTES = ("'", "‘", "’", "‚", "‛")
+
+
+def ps_literal_body(value: Any) -> str:
+    """Body of a single-quoted PowerShell string: quotes doubled, controls dropped."""
+    text = re.sub(r"[\x00-\x1f\x7f]", "", str(value or ""))
+    for quote in PS_SINGLE_QUOTES:
+        text = text.replace(quote, quote + quote)
+    return text
 
 def clamp_str(text: str, max_len: int) -> str:
     return text[:max_len]
@@ -1067,6 +1086,10 @@ class WardriveExporter:
 
     @staticmethod
     def _write_wigle(path: Path, rows: List[sqlite3.Row]) -> None:
+        # WiGLE ingests SSIDs verbatim, so cells are not prefixed with "'"
+        # here: this file is for upload, not for Excel. An SSID such as
+        # "=HYPERLINK(...)" would be evaluated if the CSV is opened in a
+        # spreadsheet; use the GeoJSON/KML exports for local review.
         with path.open("w", encoding="utf-8", newline="") as fh:
             fh.write(
                 f"WigleWifi-1.4,appRelease={VERSION},model={platform.machine()},"
@@ -1123,18 +1146,26 @@ class WardriveExporter:
 
     @staticmethod
     def _write_html(path: Path, features: List[Dict[str, Any]], session_id: int) -> None:
-        points = json.dumps(features, ensure_ascii=False).replace("</", "<\\/")
+        # SSIDs come from beacons, i.e. from whoever runs the access point.
+        # Inside <script>, escape <, > and & so no SSID can close the element or
+        # open an HTML comment; in the popup, data is set as text, never as HTML.
+        points = (json.dumps(features, ensure_ascii=False)
+                  .replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026"))
         page = f"""<!doctype html><html lang='es'><head><meta charset='utf-8'>
-<meta name='viewport' content='width=device-width,initial-scale=1'><title>Wardrive {session_id}</title>
-<link rel='stylesheet' href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css'>
+<meta http-equiv='Content-Security-Policy' content="default-src 'none'; script-src 'unsafe-inline' https://unpkg.com; style-src 'unsafe-inline' https://unpkg.com; img-src https://tile.openstreetmap.org https://unpkg.com data:; base-uri 'none'; form-action 'none'">
+<meta name='viewport' content='width=device-width,initial-scale=1'><title>Wardrive {int(session_id)}</title>
+<link rel='stylesheet' href='{LEAFLET_CSS}' integrity='{LEAFLET_CSS_SRI}' crossorigin='anonymous'>
 <style>html,body,#map{{height:100%;margin:0;background:#06100a}}.badge{{position:absolute;z-index:9999;left:14px;top:14px;background:#07150ddd;color:#6cff87;padding:12px 16px;border:1px solid #36a94e;border-radius:9px;font:13px Consolas}}</style></head>
-<body><div id='map'></div><div class='badge'>Wireless Audit Pro · Wardrive {session_id}<br>Redes geolocalizadas: {len(features)}</div>
-<script src='https://unpkg.com/leaflet@1.9.4/dist/leaflet.js'></script><script>
+<body><div id='map'></div><div class='badge'>Wireless Audit Pro · Wardrive {int(session_id)}<br>Redes geolocalizadas: {len(features)}</div>
+<script src='{LEAFLET_JS}' integrity='{LEAFLET_JS_SRI}' crossorigin='anonymous'></script><script>
 const features={points}; const map=L.map('map').setView([14.6349,-90.5069],13);
 L.tileLayer('https://tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png',{{maxZoom:19,attribution:'OpenStreetMap'}}).addTo(map);
+function popup(p){{const box=document.createElement('div');
+const add=(tag,text)=>{{const el=document.createElement(tag);el.textContent=String(text??'');box.appendChild(el);}};
+add('b',p.ssid||'SSID oculto');add('div',p.bssid);add('div',`${{p.auth??''}} · CH ${{p.channel??''}}`);add('div',`RSSI ${{p.rssi??''}} dBm`);return box;}}
 const bounds=[]; for(const f of features){{const [lon,lat]=f.geometry.coordinates; const p=f.properties;
 const color=(p.auth||'').toUpperCase().includes('OPEN')?'#ff5964':'#54ff72';
-L.circleMarker([lat,lon],{{radius:7,color,fillColor:color,fillOpacity:.75}}).bindPopup(`<b>${{p.ssid||'SSID oculto'}}</b><br>${{p.bssid}}<br>${{p.auth}} · CH ${{p.channel}}<br>RSSI ${{p.rssi}} dBm`).addTo(map);bounds.push([lat,lon]);}}
+L.circleMarker([lat,lon],{{radius:7,color,fillColor:color,fillOpacity:.75}}).bindPopup(popup(p)).addTo(map);bounds.push([lat,lon]);}}
 if(bounds.length)map.fitBounds(bounds,{{padding:[30,30]}});</script></body></html>"""
         path.write_text(page, encoding="utf-8")
 
@@ -2289,7 +2320,7 @@ class AdapterManager:
 
         # Metodo 2: Get-NetAdapter for this exact interface only.
         try:
-            safe_name = adapter_name.replace("'", "")
+            safe_name = ps_literal_body(adapter_name)
             result = subprocess.run(
                 ["powershell", "-NoProfile", "-Command",
                  f"Get-NetAdapter -Name '{safe_name}' -ErrorAction SilentlyContinue | "
@@ -2349,7 +2380,7 @@ class AdapterManager:
                         "description": cached.get("desc", ""),
                     }
         try:
-            safe_name = adapter_name.replace("'", "")
+            safe_name = ps_literal_body(adapter_name)
             cmd = (
                 f"$a = Get-NetAdapter -Name '{safe_name}' -ErrorAction SilentlyContinue; "
                 "if($a){"
@@ -3030,11 +3061,23 @@ class CrackCore:
 # === ATTACK CORE — netsh dictionary ===
 # =========================================================
 class AttackCore:
+    # The SSID is chosen by whoever runs the access point. netsh treats "*" and
+    # "?" in profile names as wildcards ("delete profile name=*" removes every
+    # saved profile), so the SSID never reaches a netsh argument: the candidate
+    # profile gets its own fixed-alphabet name and the SSID travels only in the
+    # XML (hex + escaped name).
+    PROFILE_PREFIX = "WirelessAudit_"
+    NETSH_WILDCARDS = ("*", "?")
 
     @staticmethod
-    def _build_profile(ssid: str, password: str, auth: str) -> str:
+    def profile_name(ssid: str) -> str:
+        return AttackCore.PROFILE_PREFIX + hashlib.sha256(ssid.encode("utf-8")).hexdigest()[:16]
+
+    @staticmethod
+    def _build_profile(ssid: str, password: str, auth: str, profile_name: Optional[str] = None) -> str:
         hex_ssid = ssid.encode("utf-8").hex()
         ssid_xml = xml_escape(ssid)
+        name_xml = xml_escape(profile_name or AttackCore.profile_name(ssid))
         password_xml = xml_escape(password)
         au = auth.upper()
         auth_tag = "WPA2PSK" if "WPA2" in au else "WPAPSK" if "WPA" in au else "open"
@@ -3042,7 +3085,7 @@ class AttackCore:
         return (
             '<?xml version="1.0"?>\n'
             '<WLANProfile xmlns="http://www.microsoft.com/networking/WLAN/profile/v1">\n'
-            '  <name>' + ssid_xml + '</name>\n'
+            '  <name>' + name_xml + '</name>\n'
             '  <SSIDConfig><SSID><hex>' + hex_ssid + '</hex>'
             '<name>' + ssid_xml + '</name></SSID></SSIDConfig>\n'
             '  <connectionType>ESS</connectionType>\n'
@@ -3060,40 +3103,50 @@ class AttackCore:
         )
 
     @staticmethod
+    def _interface_profile(raw: str) -> str:
+        """Profile name from `netsh wlan show interfaces` output ("" if none)."""
+        match = re.search(r"^\s*(?:Perfil|Profile)\s*:\s*(.+)$", raw, re.IGNORECASE | re.MULTILINE)
+        return match.group(1).strip() if match else ""
+
+    @staticmethod
+    def _current_profile() -> str:
+        """Profile (not SSID) the adapter is connected with, to reconnect afterwards."""
+        raw = run_console(["netsh", "wlan", "show", "interfaces"], timeout=12).stdout
+        name = AttackCore._interface_profile(raw)
+        return "" if any(char in name for char in AttackCore.NETSH_WILDCARDS) else name
+
+    @staticmethod
     def test_credential(ssid: str, password: str, auth: str) -> bool:
-        xml = AttackCore._build_profile(ssid, password, auth)
-        previous_ssid = AdapterManager.get_info().ssid
+        name = AttackCore.profile_name(ssid)
+        xml = AttackCore._build_profile(ssid, password, auth, name)
+        previous_profile = AttackCore._current_profile()
         with tempfile.TemporaryDirectory(prefix="wireless_audit_profile_") as temp_dir:
-            work = Path(temp_dir)
-            profile_path = work / "candidate.xml"
+            profile_path = Path(temp_dir) / "candidate.xml"
             profile_path.write_text(xml, encoding="utf-8")
-            # Preserve an existing user profile in its DPAPI-protected export.
-            run_console([
-                "netsh", "wlan", "export", "profile", f"name={ssid}", f"folder={work}"
-            ], timeout=12)
-            backups = [p for p in work.glob("*.xml") if p.name != profile_path.name]
+            # The candidate has its own name, so the analyst's saved profile for
+            # this SSID is never overwritten and needs no export/restore.
             try:
                 added = run_console([
                     "netsh", "wlan", "add", "profile", f"filename={profile_path}", "user=current"
                 ], timeout=12)
                 if added.returncode != 0:
                     return False
-                run_console(["netsh", "wlan", "connect", f"name={ssid}", f"ssid={ssid}"], timeout=12)
+                run_console(["netsh", "wlan", "connect", f"name={name}"], timeout=12)
                 time.sleep(CONNECT_SLEEP)
                 check = run_console(["netsh", "wlan", "show", "interfaces"], timeout=12)
                 connected = bool(re.search(r"Estado\s*:\s*(conectado|connected)", check.stdout, re.IGNORECASE))
                 current = re.search(r"^[ \t]+SSID\s*:\s*(?!BSSID)(.*)$", check.stdout, re.IGNORECASE | re.MULTILINE)
-                return connected and bool(current and current.group(1).strip() == ssid)
+                # Require the link to be up THROUGH the candidate profile: if the
+                # analyst already has a saved profile for this SSID (e.g. the real
+                # key) it may auto-connect during CONNECT_SLEEP, so matching the SSID
+                # alone would mark any password "valid". The profile name must match.
+                active_profile = AttackCore._interface_profile(check.stdout)
+                return (connected and active_profile == name
+                        and bool(current and current.group(1).strip() == ssid))
             finally:
-                run_console(["netsh", "wlan", "delete", "profile", f"name={ssid}"], timeout=12)
-                for backup in backups:
-                    run_console([
-                        "netsh", "wlan", "add", "profile", f"filename={backup}", "user=current"
-                    ], timeout=12)
-                if previous_ssid:
-                    run_console([
-                        "netsh", "wlan", "connect", f"name={previous_ssid}", f"ssid={previous_ssid}"
-                    ], timeout=12)
+                run_console(["netsh", "wlan", "delete", "profile", f"name={name}"], timeout=12)
+                if previous_profile:
+                    run_console(["netsh", "wlan", "connect", f"name={previous_profile}"], timeout=12)
 
 
 # =========================================================
