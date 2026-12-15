@@ -1,4 +1,4 @@
-# Wireless Audit Pro v3.3.1
+# Wireless Audit Pro v3.3.2
 
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white) ![Licencia](https://img.shields.io/badge/licencia-no%20declarada-64748b) ![Build](https://img.shields.io/badge/build-autopruebas%20locales-0f766e)
 
